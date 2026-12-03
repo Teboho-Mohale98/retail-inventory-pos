@@ -116,6 +116,24 @@ export function getAuthService(): Auth {
   return auth!;
 }
 
+let provisioningAuth: Auth | undefined;
+
+/**
+ * A second, in-memory Auth instance used ONLY to create accounts for other
+ * people. Creating a user with the main instance would sign the admin out and
+ * the new person in; this one never touches the admin's session.
+ */
+export async function getProvisioningAuth(): Promise<Auth> {
+  if (!provisioningAuth) {
+    assertConfig();
+    const { initializeAuth, inMemoryPersistence } = await import("firebase/auth");
+    const existing = getApps().find((a) => a.name === "provisioning");
+    const secondary = existing ?? initializeApp(firebaseConfig, "provisioning");
+    provisioningAuth = initializeAuth(secondary, { persistence: inMemoryPersistence });
+  }
+  return provisioningAuth;
+}
+
 // ---------------------------------------------------------------------------
 // Emulator wiring for Firestore (dev-only)
 // ---------------------------------------------------------------------------

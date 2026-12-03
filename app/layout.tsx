@@ -6,11 +6,11 @@ const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
 export const metadata: Metadata = {
   title: {
-    default: "Retail Inventory & POS",
-    template: "%s · Retail Inventory & POS",
+    default: "StockPulse",
+    template: "%s · StockPulse",
   },
   description:
-    "Real-time retail inventory & point-of-sale platform: article master, receiving bay with 3-way matching, POS checkout, forecasting and audit analytics.",
+    "StockPulse: real-time inventory and point of sale for retailers. Products, till, receiving, purchase orders, reorder suggestions and stock history.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -43,7 +43,7 @@ const ADJUST_REASONS: Record<StockDirection, string[]> = {
 
 export default function InventoryPage() {
   const inventory = useInventory(2000);
-  const { profile, user } = useAuth();
+  const { profile, user, can } = useAuth();
   const { adjust, busy: adjustBusy } = useStockMovements(5);
 
   const [category, setCategory] = useState("all");
@@ -63,7 +63,9 @@ export default function InventoryPage() {
   const [reason, setReason] = useState(ADJUST_REASONS.out[0]);
   const [adjustMsg, setAdjustMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
-  const isAdmin = profile?.role === "admin";
+  const canManage = can("manage_products");
+  const canAdjust = can("adjust_stock");
+  const canExport = can("export_data");
   const adjustProduct = adjustSku ? inventory.products.get(adjustSku) : undefined;
   const qty = Number(qtyInput);
   const qtyValid = Number.isInteger(qty) && qty > 0;
@@ -134,7 +136,7 @@ export default function InventoryPage() {
               ))}
             </SelectContent>
           </Select>
-          {isAdmin && (
+          {canManage && (
             <Button onClick={() => { setEditing(null); setFormOpen(true); }}>
               <Plus className="h-4 w-4" /> New product
             </Button>
@@ -145,13 +147,14 @@ export default function InventoryPage() {
       <InventoryTable
         inventory={inventory}
         category={category}
-        showLocations={isAdmin}
+        showLocations={canManage || canAdjust}
+        canExport={canExport}
         onHistory={setHistoryFor}
-        onEdit={isAdmin ? (p) => { setEditing(p); setFormOpen(true); } : undefined}
-        onDelete={isAdmin ? (p) => { setDeleteError(null); setDeleting(p); } : undefined}
+        onEdit={canManage ? (p) => { setEditing(p); setFormOpen(true); } : undefined}
+        onDelete={canManage ? (p) => { setDeleteError(null); setDeleting(p); } : undefined}
       />
 
-      {isAdmin && (
+      {canAdjust && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Adjust stock</CardTitle>
@@ -275,6 +278,7 @@ export default function InventoryPage() {
       <StockHistoryDialog
         product={historyFor ? inventory.products.get(historyFor.sku) ?? historyFor : null}
         onOpenChange={(open) => !open && setHistoryFor(null)}
+        canExport={canExport}
       />
 
       <Dialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>

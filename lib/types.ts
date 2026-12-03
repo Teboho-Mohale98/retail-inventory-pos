@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // lib/types.ts
 //
-// Centralized TypeScript domain model for the entire Retail Inventory & POS
+// Centralized TypeScript domain model for the entire StockPulse
 // application. Every entity mirrors the Firestore collection/document schema
 // documented in the project README.
 //
@@ -11,8 +11,22 @@
 
 // ------------------------------- Users -------------------------------------
 
-/** Access roles enforced across the application. */
-export type UserRole = "admin" | "store_picker" | "receiving_bay";
+/**
+ * Access level. "admin" has every right and manages people; the others are
+ * presets whose rights an admin can fine-tune per person ("custom").
+ */
+export type UserRole = "admin" | "store_picker" | "receiving_bay" | "custom";
+
+/** One grantable right. Keep in sync with firestore.rules (`perms()`). */
+export type Permission =
+  | "view_dashboard"
+  | "view_inventory"
+  | "manage_products"
+  | "adjust_stock"
+  | "sell"
+  | "receive_goods"
+  | "manage_purchase_orders"
+  | "export_data";
 
 export interface UserProfile {
   /** Firebase Auth UID — matches `users/{uid}` document id. */
@@ -21,10 +35,21 @@ export interface UserProfile {
   displayName: string;
   email: string;
   role: UserRole;
+  /**
+   * Rights for non-admins. When missing (profiles created before rights
+   * existed) the role's preset applies — see `effectivePermissions()`.
+   */
+  permissions?: Permission[];
   /** Default store location slug this user operates from. */
   defaultLocationId?: string;
+  /** False once an admin removes the person's access. */
   active: boolean;
-  createdAt: number;
+  createdAt: number | string;
+  /** UID of the admin who added this person. */
+  createdBy?: string;
+  /** When / by whom access was removed. */
+  removedAt?: string;
+  removedBy?: string;
 }
 
 // ------------------------------- Products ----------------------------------

@@ -26,9 +26,11 @@ const HISTORY_LIMIT = 200;
 export interface StockHistoryDialogProps {
   product: Product | null;
   onOpenChange: (open: boolean) => void;
+  /** Show the CSV export button. */
+  canExport?: boolean;
 }
 
-export function StockHistoryDialog({ product, onOpenChange }: StockHistoryDialogProps) {
+export function StockHistoryDialog({ product, onOpenChange, canExport = false }: StockHistoryDialogProps) {
   const [rows, setRows] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,11 +108,13 @@ export function StockHistoryDialog({ product, onOpenChange }: StockHistoryDialog
         ) : (
           !error && (
             <>
-              <div className="flex justify-end">
-                <Button variant="outline" size="sm" onClick={exportCsv}>
-                  <Download className="h-4 w-4" /> Export CSV
-                </Button>
-              </div>
+              {canExport && (
+                <div className="flex justify-end">
+                  <Button variant="outline" size="sm" onClick={exportCsv}>
+                    <Download className="h-4 w-4" /> Export CSV
+                  </Button>
+                </div>
+              )}
               <Table>
                 <TableHeader>
                   <TableRow>
