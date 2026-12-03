@@ -13,6 +13,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   admin: "Admin",
   store_picker: "Store Picker",
   receiving_bay: "Receiving Bay",
+  custom: "Custom",
 };
 
 /** Default set of product categories shown in onboarding forms. */

@@ -1,4 +1,4 @@
-# Retail Inventory & Point of Sale — Real-Time Cloud ERP
+# StockPulse — Real-Time Inventory & Point of Sale
 
 A production-ready **Retail Inventory & POS Tracking** application that replaces monolithic ERP systems (SAP Retail-class) with a lightweight **real-time cloud architecture**: Next.js + Firebase + Tailwind. Every scan, receiving bay line, and stock adjustment propagates to every open screen instantly via Firestore `onSnapshot` listeners.
 
@@ -112,7 +112,8 @@ counters/{po}                               ← monotonic sequence for PO number
 retail-inventory-pos/
 ├── app/
 │   ├── layout.tsx, globals.css, page.tsx        # root + auth gate
-│   ├── login/page.tsx                           # sign in / register (role picker)
+│   ├── login/page.tsx                           # sign in, forgot password, first-admin setup
+│   ├── (app)/settings/page.tsx                  # Settings → People: add/remove people, set rights
 │   └── (app)/                                   # protected shell (role-aware nav)
 │       ├── layout.tsx
 │       ├── dashboard/page.tsx                   # audit & analytics
@@ -211,7 +212,7 @@ npm run dev
    ```
    Or paste `firestore.rules` / `firestore.indexes.json` from the repo into the Firebase Console.
 
-7. **Register `admin`** — open the app, choose *Register*, role **Admin**. Admins create products and POs; other roles are limited by the shell (see [Roles](#roles--permissions)).
+7. **Create the first admin** — open the app and choose *Set up StockPulse* under the sign-in box (only shown until a first admin exists). Then add everyone else in **Settings → People** (see [Roles](#roles--permissions)).
 
 ## Firestore indexes & rules
 
@@ -270,16 +271,27 @@ git push -u origin main
 
 ## Roles & permissions
 
-| Capability | admin | store_picker | receiving_bay |
-| --- | :-: | :-: | :-: |
-| Dashboard & analytics | ✅ | ✅ | ✅ |
-| Master data (create/edit) | ✅ | read-only | read-only |
-| Adjust stock (loss/damage) | ✅ | ❌ | ❌ |
-| Point of Sale checkout | ✅ | ✅ | ❌ |
-| Receive inbound goods | ✅ | ❌ | ✅ |
-| Create / close purchase orders | ✅ | ❌ | view + close |
+There is no public sign-up. Admins manage people in **Settings → People**:
 
-Enforced in the shell (`app/(app)/layout.tsx`), the receiving lib layer (`role` param), and mirrored in `firestore.rules`.
+- **Add person**: name, email, access level and rights. StockPulse creates the login with a random password and emails the person a link to choose their own (Firebase password-reset email). The admin never sees a password.
+- **Edit**: change the access level or tick individual rights; applies on the person's screen immediately.
+- **Remove access**: blocks the person instantly (profile `active: false`); their history stays attributed. **Restore access** undoes it. The Firebase login itself is kept.
+- **Waiting for access**: anyone who creates a login some other way lands here with no rights until an admin approves them.
+- You can't remove yourself or demote the last admin.
+
+| Right | Admin | Store Picker (preset) | Receiving Bay (preset) |
+| --- | :-: | :-: | :-: |
+| Dashboard | ✅ | ✅ | ✅ |
+| View inventory & history | ✅ | ✅ | ❌ |
+| Manage products | ✅ | ❌ | ❌ |
+| Adjust stock | ✅ | ❌ | ❌ |
+| Point of sale | ✅ | ✅ | ❌ |
+| Receive deliveries | ✅ | ❌ | ✅ |
+| Purchase orders & reorder | ✅ | ❌ | ❌ |
+| Export data (CSV) | ✅ | ❌ | ❌ |
+| Settings → People | ✅ | ❌ | ❌ |
+
+Presets are starting points; "Custom" is any other combination. Rights live in `lib/permissions.ts` and are enforced by `firestore.rules` (`can()` / `presetFor()` — keep the two in sync). The UI only hides what a person can't use.
 
 ## Business logic deep-dive
 

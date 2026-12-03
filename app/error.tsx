@@ -20,7 +20,7 @@ export default function ErrorBoundary({
   useEffect(() => {
     // Intentionally loud: the actual stack should reach the console for the
     // operator to copy when reporting an issue.
-    console.error("Retail POS crashed:", error);
+    console.error("StockPulse crashed:", error);
   }, [error]);
 
   return (

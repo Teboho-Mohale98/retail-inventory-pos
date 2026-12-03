@@ -21,12 +21,12 @@ import { formatDate, formatMoney } from "@/lib/utils";
 import type { PurchaseOrder } from "@/lib/types";
 
 export default function PurchaseOrdersPage() {
-  const { profile } = useAuth();
+  const { can } = useAuth();
   const { orders, loading, getMatchReport } = usePurchaseOrders(100);
   const [createOpen, setCreateOpen] = useState(false);
   const [draftLines, setDraftLines] = useState<DraftLine[] | undefined>(undefined);
 
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = can("manage_purchase_orders");
 
   return (
     <div className="space-y-6">
@@ -59,7 +59,7 @@ export default function PurchaseOrdersPage() {
           <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
             <FileText className="h-10 w-10 text-muted-foreground" />
             <CardTitle>No purchase orders yet</CardTitle>
-            <CardDescription>{isAdmin ? "Create your first PO to start the receiving flow." : "Ask an admin to create a purchase order."}</CardDescription>
+            <CardDescription>{isAdmin ? "Create your first PO to start the receiving flow." : "Ask someone with the Purchase orders right to create one."}</CardDescription>
           </CardContent>
         </Card>
       ) : (

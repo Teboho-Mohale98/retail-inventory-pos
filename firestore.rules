@@ -1,21 +1,20 @@
 rules_version = '2';
 
 // ---------------------------------------------------------------------------
-// Firestore Security Rules for Retail Inventory & POS
+// Firestore Security Rules for StockPulse
 //
 // Deployment: `firebase deploy --only firestore:rules`
 //
-// Role-based gating relies on the `users/{uid}` profile document created at
-// registration:
-//   - only admins create, edit or delete products (master data)
-//   - POS / receiving staff may change ONLY the stock fields of a product,
-//     which is what the stock-movement transactions write
-//   - users cannot change their own role after sign-up
-//   - the stock movement audit trail is append-only
+// Access comes from the `users/{uid}` profile:
+//   - `active` must be true (admins remove access by setting it false)
+//   - role "admin" has every right and manages people
+//   - everyone else has the rights listed in `permissions`; profiles that
+//     predate rights fall back to their role's preset (keep presetFor() in
+//     sync with ROLE_PRESETS in lib/permissions.ts)
 //
-// NOTE: the demo sign-up screen still lets a new user choose any role,
-// including admin. For production, remove that choice and assign roles from
-// an admin screen or a Cloud Function.
+// People can't be added by signing up: the first login becomes admin once
+// (guarded by settings/bootstrap); any other self-made login gets an inactive
+// "waiting for access" profile with no rights.
 // ---------------------------------------------------------------------------
 
 service cloud.firestore {
@@ -26,13 +25,31 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function role() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
-    function isAdmin()   { return signedIn() && role() == 'admin'; }
-    function isReceiving(){ return signedIn() && role() in ['admin', 'receiving_bay']; }
-    function isPicker()  { return signedIn() && role() in ['admin', 'store_picker']; }
+    function hasProfile() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function active() {
+      return hasProfile() && me().get('active', false) == true;
+    }
+
+    function isAdmin() {
+      return active() && me().role == 'admin';
+    }
+
+    function presetFor(role) {
+      return role == 'store_picker' ? ['view_dashboard', 'view_inventory', 'sell']
+        : role == 'receiving_bay' ? ['view_dashboard', 'receive_goods']
+        : [];
+    }
+
+    function can(perm) {
+      return active() && (me().role == 'admin' || perm in me().get('permissions', presetFor(me().role)));
+    }
 
     // Only the fields the stock-movement transaction writes may change.
     function isStockOnlyUpdate() {
@@ -42,29 +59,62 @@ service cloud.firestore {
         && request.resource.data.totalStock >= 0;
     }
 
+    function movesStock() {
+      return can('sell') || can('receive_goods') || can('adjust_stock') || can('manage_products');
+    }
+
+    // --------------------------- workspace ---------------------------------
+    match /settings/bootstrap {
+      // Readable before sign-in so the login page knows whether to offer
+      // "Set up StockPulse". It only holds the first admin's uid.
+      allow read: if true;
+      // The first admin creates it together with their own profile; an admin
+      // of an older workspace may also create it. Never changed afterwards.
+      allow create: if signedIn()
+        && request.resource.data.adminUid == request.auth.uid
+        && (isAdmin()
+            || getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+      allow update, delete: if false;
+    }
+
     // ------------------------------ users --------------------------------
     match /users/{uid} {
-      // Users create their own profile and may edit it, but never their role;
-      // admins manage everyone.
-      allow read: if signedIn();
-      allow create: if request.auth.uid == uid || isAdmin();
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+
+      allow create: if isAdmin()
+        // first-ever login becomes admin, only while creating the marker
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.role == 'admin'
+            && request.resource.data.active == true
+            && !exists(/databases/$(database)/documents/settings/bootstrap)
+            && existsAfter(/databases/$(database)/documents/settings/bootstrap))
+        // anyone else: waiting for access, no rights
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.active == false
+            && request.resource.data.role == 'custom'
+            && request.resource.data.permissions.size() == 0);
+
+      // Admins manage everyone; a person may only change their own name.
       allow update: if isAdmin()
-        || (request.auth.uid == uid && request.resource.data.role == resource.data.role);
-      allow delete: if isAdmin();
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName']));
+
+      // Removing access keeps the profile so history stays attributed.
+      allow delete: if false;
     }
 
     // ---------------------------- products -------------------------------
     match /products/{sku} {
-      allow read: if signedIn();
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || ((isPicker() || isReceiving()) && isStockOnlyUpdate());
+      allow read: if active();
+      allow create, delete: if can('manage_products');
+      allow update: if can('manage_products') || (movesStock() && isStockOnlyUpdate());
     }
 
     // ------------------------- stock movements ---------------------------
     match /stock_movements/{id} {
-      // The audit trail is immutable once written — block updates/deletes.
-      allow read: if signedIn();
-      allow create: if (isPicker() || isReceiving())
+      // The audit trail is append-only.
+      allow read: if active();
+      allow create: if movesStock()
         && request.resource.data.quantity is int
         && request.resource.data.quantity > 0;
       allow update, delete: if false;
@@ -72,26 +122,26 @@ service cloud.firestore {
 
     // -------------------------- purchase orders --------------------------
     match /purchase_orders/{po} {
-      allow read, list: if isPicker() || isReceiving();
-      allow create, update: if isAdmin() || isReceiving();
+      allow read: if can('receive_goods') || can('manage_purchase_orders');
+      allow create: if can('manage_purchase_orders');
+      allow update: if can('receive_goods') || can('manage_purchase_orders');
       allow delete: if isAdmin();
     }
 
     // ------------------------------ receipts ------------------------------
     match /receipts/{receipt} {
-      allow read: if isPicker() || isReceiving();
-      allow create: if isPicker();   // only store operators create sales
+      allow read: if can('sell') || can('view_dashboard');
+      allow create: if can('sell');
       allow update, delete: if false;
     }
 
     // ---------------------------- counters -------------------------------
     // PO numbers come from a client transaction (createPurchaseOrder). Allow
-    // it only to step the counter forward by exactly one, so numbers stay
-    // monotonic and can't be reset or skipped.
+    // it only to step the counter forward by exactly one.
     match /counters/{name} {
-      allow read: if signedIn();
-      allow create: if (isAdmin() || isReceiving()) && request.resource.data.count == 1;
-      allow update: if (isAdmin() || isReceiving()) && request.resource.data.count == resource.data.count + 1;
+      allow read: if active();
+      allow create: if can('manage_purchase_orders') && request.resource.data.count == 1;
+      allow update: if can('manage_purchase_orders') && request.resource.data.count == resource.data.count + 1;
       allow delete: if false;
     }
   }

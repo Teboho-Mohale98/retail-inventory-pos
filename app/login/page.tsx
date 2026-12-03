@@ -3,70 +3,81 @@
 // ---------------------------------------------------------------------------
 // app/login/page.tsx
 //
-// Authentication screen: sign in OR self-register with a role. In production
-// you typically disable self-registration (Firestore Security Rules + an
-// admin-invited flow); this scaffold keeps it for demo convenience and the
-// README explains how to lock it down.
+// Sign in, or get a "choose / reset your password" email. There is no public
+// sign-up: admins add people in Settings → People. The one exception is a
+// brand-new workspace with no admin yet, which offers "Set up StockPulse" to
+// create the first admin account.
 // ---------------------------------------------------------------------------
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { StoreIcon } from "lucide-react";
+import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
+import { doc, getDoc } from "firebase/firestore";
 import { useAuth } from "@/hooks/useAuth";
-import { login, registerUser, logout } from "@/lib/auth";
-import { ROLE_LABELS } from "@/lib/constants";
-import type { UserRole } from "@/lib/types";
+import { login, logout, sendPasswordEmail } from "@/lib/auth";
+import { getAuthService, getDb, isFirebaseConfigured } from "@/lib/firebase";
+import { StockPulseLogo } from "@/components/StockPulseLogo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
-const ROLES: UserRole[] = ["admin", "receiving_bay", "store_picker"];
+type Mode = "signin" | "forgot" | "setup";
 
 export default function LoginPage() {
   const { user, loading, error: authError } = useAuth();
   const router = useRouter();
 
-  const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [mode, setMode] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [role, setRole] = useState<UserRole>("store_picker");
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
 
   useEffect(() => {
     if (user && !loading) router.replace("/dashboard");
   }, [user, loading, router]);
 
-  // If Firebase env wasn't configured, both hooks will surface it; this extra
-  // guard keeps the alert visible even before the auth listener settles.
+  // Brand-new workspace (no first admin yet)? Offer setup instead of sign-up.
+  useEffect(() => {
+    if (!isFirebaseConfigured()) return;
+    getDoc(doc(getDb(), "settings", "bootstrap"))
+      .then((snap) => setNeedsSetup(!snap.exists()))
+      .catch(() => setNeedsSetup(false));
+  }, []);
+
   const envError = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID
     ? null
     : "Firebase is not configured. Create `.env.local` from `.env.example` and restart `npm run dev`.";
-
   const effectiveError = envError ?? error ?? (authError ? authError.message : null);
+
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    setError(null);
+    setInfo(null);
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setInfo(null);
     try {
       if (mode === "signin") {
         await login(email, password);
+      } else if (mode === "forgot") {
+        await sendPasswordEmail(email);
+        setInfo(`If ${email.trim()} has a StockPulse account, a link to choose a new password is on its way. Check spam too.`);
       } else {
-        await registerUser({ email, password, displayName, role });
+        // First admin: the profile + bootstrap marker are created by useAuth
+        // on first sign-in (lib/auth.ts › provisionMissingProfile).
+        const cred = await createUserWithEmailAndPassword(getAuthService(), email.trim(), password);
+        await updateProfile(cred.user, { displayName: displayName.trim() });
       }
-      // useAuth listener flips `user` -> effect redirects.
     } catch (err) {
       const code = (err as { code?: string })?.code;
       setError(decodeFirebaseError(code, err instanceof Error ? err.message : "Authentication failed."));
@@ -77,75 +88,85 @@ export default function LoginPage() {
 
   if (loading) return null;
 
+  const copy: Record<Mode, { title: string; description: string; button: string }> = {
+    signin: { title: "Sign in", description: "Use the email your admin added you with.", button: "Sign in" },
+    forgot: { title: "Set or reset your password", description: "We'll email you a link to choose a password.", button: "Email me a link" },
+    setup: { title: "Set up StockPulse", description: "Create the first admin account. After this, admins add everyone else in Settings.", button: "Create admin account" },
+  };
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/40 p-4">
       <div className="w-full max-w-md">
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
-          <StoreIcon className="h-9 w-9" />
-          <h1 className="text-2xl font-bold">Retail Inventory & POS</h1>
-          <p className="text-sm text-muted-foreground">Real-time cloud retail operations.</p>
+          <StockPulseLogo className="h-12 w-12" />
+          <h1 className="text-2xl font-bold">StockPulse</h1>
+          <p className="text-sm text-muted-foreground">Real-time inventory and point of sale.</p>
         </div>
 
         <Card>
           <CardHeader>
-            <CardTitle>Operator access</CardTitle>
-            <CardDescription>Sign in with the account your team manager provisioned.</CardDescription>
+            <CardTitle>{copy[mode].title}</CardTitle>
+            <CardDescription>{copy[mode].description}</CardDescription>
           </CardHeader>
           <CardContent>
-            <Tabs value={mode} onValueChange={(v) => setMode(v as "signin" | "register")}>
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="signin">Sign in</TabsTrigger>
-                <TabsTrigger value="register">Register</TabsTrigger>
-              </TabsList>
+            {effectiveError && (
+              <Alert variant="destructive" className="mb-4">
+                <AlertTitle>Unable to continue</AlertTitle>
+                <AlertDescription>{effectiveError}</AlertDescription>
+              </Alert>
+            )}
+            {info && (
+              <Alert className="mb-4">
+                <AlertTitle>Check your email</AlertTitle>
+                <AlertDescription>{info}</AlertDescription>
+              </Alert>
+            )}
 
-              {effectiveError && (
-                <Alert variant="destructive" className="mt-4">
-                  <AlertTitle>Unable to continue</AlertTitle>
-                  <AlertDescription>{effectiveError}</AlertDescription>
-                </Alert>
+            <form onSubmit={(e) => void submit(e)} className="space-y-4">
+              {mode === "setup" && (
+                <div className="space-y-2">
+                  <Label htmlFor="name">Your name</Label>
+                  <Input id="name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required autoComplete="name" />
+                </div>
               )}
 
-              <form onSubmit={(e) => void submit(e)} className="mt-4 space-y-4">
-                {mode === "register" && (
-                  <div className="space-y-2">
-                    <Label htmlFor="name">Display name</Label>
-                    <Input id="name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Jordan Mesa" required />
-                  </div>
-                )}
+              <div className="space-y-2">
+                <Label htmlFor="email">Email</Label>
+                <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" required autoComplete="email" />
+              </div>
 
+              {mode !== "forgot" && (
                 <div className="space-y-2">
-                  <Label htmlFor="email">Email</Label>
-                  <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="opies@retail.app" required autoComplete="email" />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="password">Password</Label>
-                  <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required autoComplete={mode === "signin" ? "current-password" : "new-password"} minLength={6} />
-                </div>
-
-                {mode === "register" && (
-                  <div className="space-y-2">
-                    <Label>Team role</Label>
-                    <Select value={role} onValueChange={(v) => setRole(v as UserRole)}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {ROLES.map((r) => (
-                          <SelectItem key={r} value={r}>
-                            {ROLE_LABELS[r]}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="password">Password</Label>
+                    {mode === "signin" && (
+                      <button type="button" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => switchMode("forgot")}>
+                        Forgot password?
+                      </button>
+                    )}
                   </div>
-                )}
+                  <Input
+                    id="password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    minLength={6}
+                    autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                  />
+                </div>
+              )}
 
-                <Button type="submit" className="w-full" disabled={busy}>
-                  {busy ? "Please wait…" : mode === "signin" ? "Sign in" : "Create account"}
-                </Button>
-              </form>
-            </Tabs>
+              <Button type="submit" className="w-full" disabled={busy}>
+                {busy ? "Please wait…" : copy[mode].button}
+              </Button>
+
+              {mode !== "signin" && (
+                <button type="button" className="w-full text-center text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => switchMode("signin")}>
+                  Back to sign in
+                </button>
+              )}
+            </form>
           </CardContent>
         </Card>
 
@@ -154,8 +175,12 @@ export default function LoginPage() {
             <button className="underline" onClick={() => void logout()}>
               Signed in — sign out to switch
             </button>
+          ) : needsSetup && mode !== "setup" ? (
+            <button className="underline" onClick={() => switchMode("setup")}>
+              New workspace? Set up StockPulse
+            </button>
           ) : (
-            "Demo: register an admin to create products & purchase orders."
+            "No account? Ask your StockPulse admin to add you."
           )}
         </p>
       </div>
@@ -168,11 +193,13 @@ function decodeFirebaseError(code: string | undefined, fallback: string): string
     case "auth/invalid-credential":
     case "auth/wrong-password":
     case "auth/user-not-found":
-      return "Incorrect email or password.";
+      return "Incorrect email or password. New here? Use \"Forgot password?\" to set yours from your invite.";
     case "auth/email-already-in-use":
       return "An account already exists for this email — sign in instead.";
     case "auth/weak-password":
       return "Password must be at least 6 characters.";
+    case "auth/too-many-requests":
+      return "Too many attempts. Wait a few minutes and try again.";
     case "auth/network-request-failed":
       return "Network is offline — check your connection.";
     default:

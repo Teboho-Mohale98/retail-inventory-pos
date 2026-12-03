@@ -32,6 +32,8 @@ export interface InventoryTableProps {
   category?: string;
   /** Show/hide the per-location breakdown column. */
   showLocations?: boolean;
+  /** Show the CSV export button. */
+  canExport?: boolean;
   /** Row actions; a button is only rendered when its handler is provided. */
   onEdit?: (product: Product) => void;
   onDelete?: (product: Product) => void;
@@ -71,6 +73,7 @@ export function InventoryTable({
   inventory,
   category = "all",
   showLocations = false,
+  canExport = false,
   onEdit,
   onDelete,
   onHistory,
@@ -188,9 +191,11 @@ export function InventoryTable({
               <SelectItem value="out_of_stock">Out of stock</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant="outline" size="sm" onClick={exportCsv} disabled={filtered.length === 0}>
-            <Download className="h-4 w-4" /> Export CSV
-          </Button>
+          {canExport && (
+            <Button variant="outline" size="sm" onClick={exportCsv} disabled={filtered.length === 0}>
+              <Download className="h-4 w-4" /> Export CSV
+            </Button>
+          )}
           <span className="ml-auto text-sm text-muted-foreground">
             {filtered.length} of {list.length} SKUs · {totals.units} units · {formatMoney(totals.cost)} at cost
           </span>
