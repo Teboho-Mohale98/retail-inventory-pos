@@ -17,6 +17,7 @@ import {
   evaluateThreeWayMatch,
   poFromSnapshot,
   receivePurchaseOrderLine,
+  reverseReceipt,
 } from "@/lib/purchaseOrders";
 import type { ThreeWayMatchResult } from "@/lib/purchaseOrders";
 import type { POStatus, PurchaseOrder } from "@/lib/types";
@@ -26,12 +27,36 @@ export interface ReceiveLineInput {
   sku: string;
   quantityReceived: number;
   scannerEan?: string;
+  /** Who received it (audit trail). */
+  userId?: string;
+  /** Shelf / bin the goods are put away to. */
+  locationId?: string;
+}
+
+export interface CloseOrderInput {
+  poNumber: string;
+  invoiceNumber: string;
+  /** Invoice total in cents. */
+  invoiceTotal: number;
+  userId?: string;
+  closeShort?: boolean;
+}
+
+export interface ReverseReceiptInput {
+  poNumber: string;
+  sku: string;
+  quantity: number;
+  receiptMovementId: string;
+  userId?: string;
+  locationId?: string;
 }
 
 export interface UsePurchaseOrders {
   orders: PurchaseOrder[];
   /** Orders still accepting receiving scans (`partial` / `ordered`). */
   openOrders: PurchaseOrder[];
+  /** Fully received orders whose supplier invoice hasn't been posted yet. */
+  awaitingInvoice: PurchaseOrder[];
   loading: boolean;
   /** Error raised by the last mutation, cleared on next action. */
   actionError: Error | null;
@@ -40,7 +65,9 @@ export interface UsePurchaseOrders {
   /** Applies a scanner line against a PO and stock in one transaction. */
   receiveLine: (input: ReceiveLineInput) => Promise<PurchaseOrder>;
   /** Posts the invoice and closes the PO. */
-  completeOrder: (poNumber: string, invoiceNumber: string) => Promise<void>;
+  completeOrder: (input: CloseOrderInput) => Promise<void>;
+  /** Undoes (part of) a receipt booked by mistake. */
+  undoReceipt: (input: ReverseReceiptInput) => Promise<void>;
   /** Pure helper: 3-way match report for a given PO. */
   getMatchReport: (po: PurchaseOrder) => ThreeWayMatchResult;
   /** Convenience: resolve the human status of a PO number. */
@@ -80,7 +107,11 @@ export function usePurchaseOrders(maxOrders = 50): UsePurchaseOrders {
   }, [maxOrders]);
 
   const openOrders = useMemo(
-    () => orders.filter((o) => o.status === "ordered" || o.status === "partial"),
+    () => orders.filter((o) => (o.status === "ordered" || o.status === "partial") && !o.closedAt),
+    [orders]
+  );
+  const awaitingInvoice = useMemo(
+    () => orders.filter((o) => o.status === "received" && !o.closedAt && !o.invoiceNumber),
     [orders]
   );
 
@@ -89,17 +120,14 @@ export function usePurchaseOrders(maxOrders = 50): UsePurchaseOrders {
       setBusy(true);
       setActionError(null);
       try {
-        // Role is validated inside the lib layer; the receiving page passes
-        // the current session role. Keep this hook role-agnostic.
-        return await receivePurchaseOrderLine(
-          {
-            poNumber: input.poNumber,
-            sku: input.sku,
-            quantityReceived: input.quantityReceived,
-            scannerEan: input.scannerEan,
-          },
-          "receiving_bay"
-        );
+        return await receivePurchaseOrderLine({
+          poNumber: input.poNumber,
+          sku: input.sku,
+          quantityReceived: input.quantityReceived,
+          scannerEan: input.scannerEan,
+          userId: input.userId,
+          locationId: input.locationId,
+        });
       } catch (err) {
         setActionError(err instanceof Error ? err : new Error("Failed to receive line."));
         throw err;
@@ -110,13 +138,26 @@ export function usePurchaseOrders(maxOrders = 50): UsePurchaseOrders {
     []
   );
 
-  const completeOrder = useCallback(async (poNumber: string, invoiceNumber: string) => {
+  const completeOrder = useCallback(async (input: CloseOrderInput) => {
     setBusy(true);
     setActionError(null);
     try {
-      await closePurchaseOrder(poNumber, invoiceNumber);
+      await closePurchaseOrder(input);
     } catch (err) {
       setActionError(err instanceof Error ? err : new Error("Failed to close PO."));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const undoReceipt = useCallback(async (input: ReverseReceiptInput) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await reverseReceipt(input);
+    } catch (err) {
+      setActionError(err instanceof Error ? err : new Error("Failed to undo receipt."));
       throw err;
     } finally {
       setBusy(false);
@@ -130,5 +171,5 @@ export function usePurchaseOrders(maxOrders = 50): UsePurchaseOrders {
     [orders]
   );
 
-  return { orders, openOrders, loading, actionError, busy, receiveLine, completeOrder, getMatchReport, statusOf };
+  return { orders, openOrders, awaitingInvoice, loading, actionError, busy, receiveLine, completeOrder, undoReceipt, getMatchReport, statusOf };
 }
