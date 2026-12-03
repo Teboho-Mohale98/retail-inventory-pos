@@ -17,19 +17,71 @@ export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
+/** ISO 4217 currency code used across the app (South African Rand). */
+export const CURRENCY = "ZAR";
+const MONEY_LOCALE = "en-ZA";
+
 /**
- * Formats a minor-unit (integer cents) value as a localized currency string.
+ * Formats a minor-unit (integer cents) value as a localized currency string,
+ * e.g. `4999` -> `R 49,99`.
  *
  * @param value amount in cents (integer) OR an already-decimal amount.
  * @param asMoney when true, interprets `value` as minor units (cents).
  */
 export function formatMoney(value: number, asMoney = true): string {
   const amount = asMoney ? value / 100 : value;
-  return new Intl.NumberFormat("en-US", {
+  return new Intl.NumberFormat(MONEY_LOCALE, {
     style: "currency",
-    currency: "USD",
+    currency: CURRENCY,
     minimumFractionDigits: 2,
   }).format(amount);
+}
+
+/** Cents -> plain decimal string for editable inputs, e.g. `4999` -> `"49.99"`. */
+export function centsToInput(cents: number | undefined | null): string {
+  if (cents === undefined || cents === null || !Number.isFinite(cents)) return "";
+  return (cents / 100).toFixed(2);
+}
+
+/**
+ * Parses a user-typed Rand amount into integer cents. Accepts `49.99`,
+ * `49,99`, `R 49.99` and `1 299.50`. Returns `NaN` for unparseable input.
+ */
+export function inputToCents(input: string | number): number {
+  if (typeof input === "number") return Number.isFinite(input) ? Math.round(input * 100) : NaN;
+  const cleaned = input.replace(/[R\s]/gi, "").replace(",", ".");
+  if (cleaned === "" || !/^-?\d*\.?\d*$/.test(cleaned)) return NaN;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? Math.round(value * 100) : NaN;
+}
+
+// ------------------------------- CSV export --------------------------------
+
+/** Escapes one CSV cell (RFC 4180) and neutralises spreadsheet formulas. */
+function csvCell(value: unknown): string {
+  let text = value === null || value === undefined ? "" : String(value);
+  // Prevent CSV/formula injection when the file is opened in Excel/Sheets.
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Builds CSV text from a header row and data rows. */
+export function toCsv(headers: string[], rows: unknown[][]): string {
+  return [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+}
+
+/** Triggers a browser download of `text` as a UTF-8 CSV file. */
+export function downloadCsv(filename: string, text: string): void {
+  // BOM so Excel opens UTF-8 text (e.g. accented product names) correctly.
+  const blob = new Blob(["﻿", text], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 /** Formats an ISO date string into a compact, shipment-friendly date. */

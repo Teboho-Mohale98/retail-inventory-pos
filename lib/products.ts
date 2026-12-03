@@ -109,7 +109,8 @@ export async function createProduct(input: ProductInput): Promise<Product> {
     stockByLocation: input.stockByLocation ?? {},
     lastUpdated: serverTimestamp(),
     createdAt: serverTimestamp(),
-    lastMovementType: initialQty > 0 ? "ADJUSTMENT" : undefined,
+    // Firestore rejects `undefined` field values, so only set when stocked.
+    ...(initialQty > 0 ? { lastMovementType: "ADJUSTMENT" } : {}),
   });
 
   if (initialQty > 0) {
@@ -117,6 +118,7 @@ export async function createProduct(input: ProductInput): Promise<Product> {
     batch.set(doc(db, "stock_movements", `opening-${sku}`), {
       timestamp: serverTimestamp(),
       type: "ADJUSTMENT",
+      direction: "in",
       sku,
       quantity: initialQty,
       referenceId: `opening-${sku}`,
@@ -152,21 +154,42 @@ export async function updateProduct(sku: string, patch: Partial<Product>): Promi
 
   // Strip stock fields from a plain metadata patch — stock must be changed
   // through `recordMovement()` to keep the audit trail intact.
-  const { totalStock, stockByLocation, ...metadata } = patch;
+  // Drop fields a metadata edit must never touch (stock, identity, audit).
+  const metadata: Record<string, unknown> = { ...patch };
+  for (const key of ["totalStock", "stockByLocation", "sku", "createdAt", "lastMovementType", "lastUpdated"]) {
+    delete metadata[key];
+  }
 
-  const payload: Record<string, unknown> = { ...metadata, lastUpdated: serverTimestamp() };
-  delete payload.lastMovementType;
+  // Check first so a missing product gives a clear message instead of a raw
+  // Firestore "No document to update" error.
+  const existing = await getDoc(ref);
+  if (!existing.exists()) throw new Error(`Product "${sku}" no longer exists.`);
+
+  // Firestore rejects `undefined`; cleared optional text fields become "".
+  const payload: Record<string, unknown> = { lastUpdated: serverTimestamp() };
+  for (const [key, value] of Object.entries(metadata)) {
+    payload[key] = value === undefined ? "" : value;
+  }
   await updateDoc(ref, payload);
-
-  // Re-read to throw clearly when the document does not exist.
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error(`Product "${sku}" no longer exists.`);
 }
 
-/** Deletes a product and all of its per-location stock breakdown data. */
+/**
+ * Deletes a product. Refuses while stock is still on hand so inventory value
+ * never silently disappears — write the stock off with an adjustment first.
+ * The movement history is kept (the audit trail is immutable).
+ */
 export async function deleteProduct(sku: string): Promise<void> {
   const db = getDb();
-  await deleteDoc(doc(db, "products", sku));
+  const ref = doc(db, "products", sku);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  const onHand = Number(snap.data().totalStock ?? 0);
+  if (onHand > 0) {
+    throw new Error(
+      `"${sku}" still has ${onHand} unit(s) on hand. Adjust the stock to 0 (e.g. reason "damage" or "loss") before deleting.`
+    );
+  }
+  await deleteDoc(ref);
 }
 
 /** True when the product is due for a reorder given the current threshold. */

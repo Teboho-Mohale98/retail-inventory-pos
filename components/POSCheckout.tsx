@@ -31,8 +31,8 @@ interface ReceiptConfirmation {
 }
 
 export function POSCheckout() {
-  const cart = useCart();
-  const { findProductByBarcode, products } = useInventory(50);
+  const { findProductByBarcode, products, loading: productsLoading } = useInventory(50);
+  const cart = useCart(products);
   const { user, profile } = useAuth();
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [receipt, setReceipt] = useState<ReceiptConfirmation | null>(null);
@@ -99,12 +99,13 @@ export function POSCheckout() {
   const addBySku = () => {
     const sku = manualSku.trim().toUpperCase();
     if (!sku) return;
-    const product = findProductByBarcode(sku) ?? Array.from(products.values()).find((p) => p.sku === sku);
+    const product = findProductByBarcode(sku);
     if (!product) {
-      setMessage({ tone: "error", text: `SKU "${sku}" not found.` });
+      setMessage({ tone: "error", text: `SKU or barcode "${sku}" not found.` });
       return;
     }
     cart.add(product);
+    setMessage({ tone: "success", text: `Added ${product.name} (${product.sku}).` });
     setManualSku("");
   };
 
@@ -123,7 +124,7 @@ export function POSCheckout() {
                 value={manualSku}
                 onChange={(e) => setManualSku(e.target.value.toUpperCase())}
                 onKeyDown={(e) => e.key === "Enter" && addBySku()}
-                placeholder="Manual SKU lookup…"
+                placeholder="Type a SKU or barcode…"
               />
               <Button variant="secondary" onClick={addBySku} disabled={!manualSku}>
                 Look up
@@ -233,7 +234,7 @@ export function POSCheckout() {
               </Alert>
             )}
 
-            {cart.itemCount === 0 && Object.keys(products).length === 0 && (
+            {cart.itemCount === 0 && !productsLoading && products.size === 0 && (
               <p className="text-xs text-warning">
                 No products in the database yet. Create articles from the Inventory page first.
               </p>

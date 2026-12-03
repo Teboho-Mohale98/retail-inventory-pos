@@ -113,12 +113,21 @@ export function useInventory(maxMovements = 200): UseInventory {
     };
   }, [maxMovements]);
 
-  /** O(n) in-memory scan + "live index" lookups for scanner hits by EAN. */
+  /**
+   * Resolves a scanned/typed code to a product by SKU (case-insensitive) or
+   * EAN. EAN comparison ignores leading zeros because many scanners add or
+   * drop one when converting between UPC-A and EAN-13.
+   */
   const findProductByBarcode = useCallback(
     (code: string): Product | null => {
-      const clean = code.replace(/[^0-9]/g, "");
+      const raw = code.trim().toUpperCase();
+      if (!raw) return null;
+      const bySku = products.get(raw);
+      if (bySku) return bySku;
+      const digits = raw.replace(/[^0-9]/g, "").replace(/^0+/, "");
       for (const product of products.values()) {
-        if (product.sku === clean || product.ean === clean) return product;
+        if (product.sku.toUpperCase() === raw) return product;
+        if (digits && (product.ean ?? "").replace(/^0+/, "") === digits) return product;
       }
       return null;
     },

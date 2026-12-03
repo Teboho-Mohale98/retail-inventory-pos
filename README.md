@@ -39,6 +39,13 @@ A production-ready **Retail Inventory & POS Tracking** application that replaces
 | **Point of Sale (Outbound)** | Camera or hardware-scanner checkout. Instant transactional stock deduction per line, receipts stored, insufficient-stock errors surfaced before any write. |
 | **Forecasting & Stock Alerts** | Moving-average daily demand, Z-score safety stock, reorder point, suggested reorder quantity, low-stock / out-of-stock queues. |
 | **Audit & Analytics** | Total valuation (@ retail & cost), gross profit, top movers, per-category demand, real-time activity stream, shelf allocation. |
+| **Stock control** | Sortable/filterable article register with CSV export, per-product stock history with running balance, edit/delete (delete blocked while stock is on hand), and signed stock adjustments (remove for shrinkage/damage/loss, add for found stock/returns). |
+| **Reordering** | Reorder suggestions on the Purchase Orders page from min thresholds + sales forecast, net of stock already on order, turned into a draft PO in one click. |
+
+Prices are entered and shown in South African Rand (stored as integer cents).
+
+> After pulling these changes, deploy the updated rules and the new `stock_movements (sku, timestamp)` index:
+> `firebase deploy --only firestore:rules,firestore:indexes`
 
 ## Architecture
 
