@@ -122,7 +122,8 @@ export function poFromData(id: string, data: DocumentData): PurchaseOrder {
 
 /** Snapshot adapter for purchase orders. */
 export function poFromSnapshot(snap: QueryDocumentSnapshot): PurchaseOrder {
-  return poFromData(snap.id, snap.data());
+  // "estimate": a just-written serverTimestamp reads as local time instead of null.
+  return poFromData(snap.id, snap.data({ serverTimestamps: "estimate" }));
 }
 
 /** Fetches the most recent PO documents, newest first. */

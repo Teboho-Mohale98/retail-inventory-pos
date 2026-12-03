@@ -242,7 +242,7 @@ export function POSCheckout() {
 
             <p className="flex items-center gap-2 text-xs text-muted-foreground">
               <AlertCircle className="h-3.5 w-3.5" />
-              Scans work fully offline; stock movements queue until Firestore reconnects.
+              Scanning works offline; completing a sale needs a connection.
             </p>
           </CardContent>
         </Card>

@@ -207,8 +207,9 @@ export default function InventoryPage() {
               </div>
 
               <div>
-                <Label className="mb-1 block text-xs text-muted-foreground">Quantity</Label>
+                <Label htmlFor="adjust-qty" className="mb-1 block text-xs text-muted-foreground">Quantity</Label>
                 <Input
+                  id="adjust-qty"
                   type="number"
                   min={1}
                   step={1}

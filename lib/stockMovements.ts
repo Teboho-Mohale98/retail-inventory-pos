@@ -96,7 +96,7 @@ function movementFromData(id: string, data: Record<string, unknown>): StockMovem
 
 /** Adapts a Firestore snapshot into a typed StockMovement. */
 export function movementFromSnapshot(snap: QueryDocumentSnapshot): StockMovement {
-  return movementFromData(snap.id, snap.data());
+  return movementFromData(snap.id, snap.data({ serverTimestamps: "estimate" }));
 }
 
 // ---------------------------------------------------------------------------
