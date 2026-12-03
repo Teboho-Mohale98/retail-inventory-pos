@@ -3,20 +3,23 @@
 // ---------------------------------------------------------------------------
 // app/(app)/inventory/page.tsx
 //
-// Article Master Data. Admin can create/edit articles; every role sees the
-// live table with stock health. Includes a quick "adjust stock" action for
-// losses/damage/shrinkage written through the movement audit trail.
+// Article Master Data. Admin can create / edit / delete articles and correct
+// stock; every role sees the live table with stock health and can open a
+// product's movement history. Stock corrections (loss, damage, shrinkage,
+// found stock) are written through the movement audit trail.
 // ---------------------------------------------------------------------------
 
 import React, { useState } from "react";
-import { Plus, Settings2 } from "lucide-react";
+import { Minus, Plus, Settings2 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useInventory } from "@/hooks/useInventory";
 import { useStockMovements } from "@/hooks/useStockMovements";
 import { InventoryTable } from "@/components/InventoryTable";
 import { ProductFormDialog } from "@/components/ProductFormDialog";
+import { StockHistoryDialog } from "@/components/StockHistoryDialog";
+import { deleteProduct } from "@/lib/products";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -30,41 +33,81 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { PRODUCT_CATEGORIES } from "@/lib/constants";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Product } from "@/lib/types";
+import type { Product, StockDirection } from "@/lib/types";
+
+/** Reasons offered per direction, so "damage" can never ADD stock. */
+const ADJUST_REASONS: Record<StockDirection, string[]> = {
+  out: ["shrinkage", "damage", "loss", "expired", "cycle count correction"],
+  in: ["found stock", "customer return", "cycle count correction"],
+};
 
 export default function InventoryPage() {
   const inventory = useInventory(2000);
   const { profile, user } = useAuth();
-  const { adjust, busy: adjustBusy, error: adjustError } = useStockMovements(5);
+  const { adjust, busy: adjustBusy } = useStockMovements(5);
 
   const [category, setCategory] = useState("all");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
+  const [historyFor, setHistoryFor] = useState<Product | null>(null);
 
-  // Adjust-stock dialog state
-  const [adjustTarget, setAdjustTarget] = useState<{ sku: string; name: string } | null>(null);
-  const [delta, setDelta] = useState(0);
-  const [reason, setReason] = useState("shrinkage");
+  // Delete confirmation
+  const [deleting, setDeleting] = useState<Product | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Adjust-stock form state
+  const [adjustSku, setAdjustSku] = useState("");
+  const [direction, setDirection] = useState<StockDirection>("out");
+  const [qtyInput, setQtyInput] = useState("");
+  const [reason, setReason] = useState(ADJUST_REASONS.out[0]);
   const [adjustMsg, setAdjustMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   const isAdmin = profile?.role === "admin";
+  const adjustProduct = adjustSku ? inventory.products.get(adjustSku) : undefined;
+  const qty = Number(qtyInput);
+  const qtyValid = Number.isInteger(qty) && qty > 0;
+  const resulting = adjustProduct ? adjustProduct.totalStock + (direction === "out" ? -qty : qty) : null;
+  const wouldGoNegative = qtyValid && resulting !== null && resulting < 0;
+
+  const changeDirection = (d: StockDirection) => {
+    setDirection(d);
+    setReason(ADJUST_REASONS[d][0]);
+  };
 
   const runAdjustment = async () => {
-    if (!adjustTarget || delta === 0) return;
+    if (!adjustProduct || !qtyValid || wouldGoNegative) return;
     setAdjustMsg(null);
     try {
       await adjust({
-        sku: adjustTarget.sku,
-        quantity: Math.abs(delta),
+        sku: adjustProduct.sku,
+        quantity: qty,
+        direction,
         reason,
         userId: user?.uid,
         locationId: profile?.defaultLocationId,
       });
-      setAdjustMsg({ tone: "success", text: `Adjusted ${adjustTarget.sku}. Stock is live.` });
-      setAdjustTarget(null);
-      setDelta(0);
+      setAdjustMsg({
+        tone: "success",
+        text: `${direction === "out" ? "Removed" : "Added"} ${qty} × ${adjustProduct.name} (${reason}). Stock is now ${resulting}.`,
+      });
+      setQtyInput("");
     } catch (err) {
       setAdjustMsg({ tone: "error", text: err instanceof Error ? err.message : "Adjustment failed." });
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteProduct(deleting.sku);
+      setDeleting(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Delete failed.");
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -99,91 +142,179 @@ export default function InventoryPage() {
         </div>
       </div>
 
-      {inventory.error && (
-        <Alert variant="destructive">
-          <AlertTitle>Sync interrupted</AlertTitle>
-          <AlertDescription>{inventory.error.message}</AlertDescription>
-        </Alert>
-      )}
-
-      <InventoryTable inventory={inventory} category={category} showLocations={isAdmin} />
+      <InventoryTable
+        inventory={inventory}
+        category={category}
+        showLocations={isAdmin}
+        onHistory={setHistoryFor}
+        onEdit={isAdmin ? (p) => { setEditing(p); setFormOpen(true); } : undefined}
+        onDelete={isAdmin ? (p) => { setDeleteError(null); setDeleting(p); } : undefined}
+      />
 
       {isAdmin && (
-        <div className="mt-4">
-          <p className="mb-2 text-sm font-medium">Quick adjust (loss / damage / shrinkage)</p>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="w-56">
-              <Label className="mb-1 block text-xs text-muted-foreground">Product</Label>
-              <Select
-                value={adjustTarget?.sku ?? ""}
-                onValueChange={(sku) => {
-                  const p = inventory.products.get(sku);
-                  if (p) setAdjustTarget({ sku, name: p.name });
-                }}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Adjust stock</CardTitle>
+            <CardDescription>
+              Correct counts for losses, damage, returns or a stock-take. Every change is logged in the product&apos;s history.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-64">
+                <Label className="mb-1 block text-xs text-muted-foreground">Product</Label>
+                <Select value={adjustSku} onValueChange={(sku) => { setAdjustSku(sku); setAdjustMsg(null); }}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Pick a product…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[...inventory.productList]
+                      .sort((a, b) => a.name.localeCompare(b.name))
+                      .map((p) => (
+                        <SelectItem key={p.sku} value={p.sku}>
+                          {p.name} · {p.sku} ({p.totalStock})
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label className="mb-1 block text-xs text-muted-foreground">Direction</Label>
+                <div className="flex rounded-md border p-0.5" role="group" aria-label="Adjustment direction">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={direction === "out" ? "destructive" : "ghost"}
+                    onClick={() => changeDirection("out")}
+                    aria-pressed={direction === "out"}
+                  >
+                    <Minus className="h-3.5 w-3.5" /> Remove
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={direction === "in" ? "success" : "ghost"}
+                    onClick={() => changeDirection("in")}
+                    aria-pressed={direction === "in"}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </Button>
+                </div>
+              </div>
+
+              <div>
+                <Label className="mb-1 block text-xs text-muted-foreground">Quantity</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={qtyInput}
+                  onChange={(e) => setQtyInput(e.target.value)}
+                  className="w-28"
+                  disabled={!adjustProduct}
+                  placeholder="0"
+                />
+              </div>
+
+              <div>
+                <Label className="mb-1 block text-xs text-muted-foreground">Reason</Label>
+                <Select value={reason} onValueChange={setReason}>
+                  <SelectTrigger className="w-48">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ADJUST_REASONS[direction].map((r) => (
+                      <SelectItem key={r} value={r}>
+                        {r}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <Button
+                variant="outline"
+                onClick={() => void runAdjustment()}
+                disabled={!adjustProduct || !qtyValid || wouldGoNegative || adjustBusy}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder="Pick a SKU…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {inventory.productList.map((p) => (
-                    <SelectItem key={p.sku} value={p.sku}>
-                      {p.name} · {p.sku}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                <Settings2 className="h-4 w-4" /> {adjustBusy ? "Saving…" : "Apply adjustment"}
+              </Button>
             </div>
-            <div>
-              <Label className="mb-1 block text-xs text-muted-foreground">Delta (+add / −remove)</Label>
-              <Input
-                type="number"
-                value={delta}
-                onChange={(e) => setDelta(Number(e.target.value))}
-                className="w-32"
-                disabled={!adjustTarget}
-              />
+
+            <div className="mt-3 space-y-1 text-xs">
+              {adjustProduct && qtyValid && !wouldGoNegative && (
+                <p className="text-muted-foreground">
+                  {adjustProduct.totalStock} on hand → <span className="font-semibold text-foreground">{resulting}</span> after this adjustment.
+                </p>
+              )}
+              {wouldGoNegative && adjustProduct && (
+                <p className="text-destructive">
+                  Only {adjustProduct.totalStock} on hand — you can remove at most {adjustProduct.totalStock}.
+                </p>
+              )}
+              {adjustMsg && (
+                <p className={adjustMsg.tone === "error" ? "text-destructive" : "text-success"}>{adjustMsg.text}</p>
+              )}
             </div>
-            <div>
-              <Label className="mb-1 block text-xs text-muted-foreground">Reason</Label>
-              <Select value={reason} onValueChange={setReason}>
-                <SelectTrigger className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {["shrinkage", "damage", "loss", "found stock", "cycle count correction"].map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {r}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <Button
-              variant="outline"
-              onClick={() => void runAdjustment()}
-              disabled={!adjustTarget || delta === 0 || adjustBusy}
-            >
-              <Settings2 className="h-4 w-4" /> {adjustBusy ? "Adjusting…" : "Adjust stock"}
-            </Button>
-          </div>
-          <div className="mt-2">
-            <OutputNote tone={adjustMsg?.tone ?? null} text={adjustMsg?.text ?? null} />
-            {adjustError && <p className="text-xs text-destructive">{adjustError.message}</p>}
-          </div>
-        </div>
+          </CardContent>
+        </Card>
       )}
 
       <ProductFormDialog
         open={formOpen}
-        onOpenChange={setFormOpen}
+        onOpenChange={(open) => {
+          setFormOpen(open);
+          if (!open) setEditing(null);
+        }}
         editing={editing}
         onSaved={() => setEditing(null)}
       />
+
+      <StockHistoryDialog
+        product={historyFor ? inventory.products.get(historyFor.sku) ?? historyFor : null}
+        onOpenChange={(open) => !open && setHistoryFor(null)}
+      />
+
+      <Dialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete {deleting?.name}?</DialogTitle>
+            <DialogDescription>
+              This removes <span className="font-mono">{deleting?.sku}</span> from the article master. Its stock
+              movement history is kept for auditing. This can&apos;t be undone.
+            </DialogDescription>
+          </DialogHeader>
+          {deleting && deleting.totalStock > 0 && !deleteError && (
+            <Alert>
+              <AlertTitle>Stock still on hand</AlertTitle>
+              <AlertDescription>
+                {deleting.totalStock} unit(s) are in stock. Remove them with &quot;Adjust stock&quot; first (e.g. reason
+                &quot;damage&quot; or &quot;loss&quot;), then delete.
+              </AlertDescription>
+            </Alert>
+          )}
+          {deleteError && (
+            <Alert variant="destructive">
+              <AlertTitle>Could not delete</AlertTitle>
+              <AlertDescription>{deleteError}</AlertDescription>
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void confirmDelete()}
+              disabled={deleteBusy || (deleting?.totalStock ?? 0) > 0}
+            >
+              {deleteBusy ? "Deleting…" : "Delete product"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
-}
-
-function OutputNote({ tone, text }: { tone: "success" | "error" | null; text: string | null }) {
-  if (!text) return null;
-  return <p className={`text-xs ${tone === "error" ? "text-destructive" : "text-success"}`}>{text}</p>;
 }

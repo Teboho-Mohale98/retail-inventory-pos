@@ -111,6 +111,7 @@ export interface PurchaseOrder {
 
 export const STOCK_MOVEMENT_TYPES = ["INBOUND", "OUTBOUND", "ADJUSTMENT"] as const;
 export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
+export type StockDirection = "in" | "out";
 
 export interface StockMovement {
   id: string;
@@ -119,6 +120,12 @@ export interface StockMovement {
   sku: string;
   /** Positive number for in/out quantities. Sign is derived from `type`. */
   quantity: number;
+  /**
+   * Only meaningful for ADJUSTMENT: "in" adds stock (found stock, count up),
+   * "out" removes it (shrinkage, damage, loss). Missing = "in" for movements
+   * written before this field existed.
+   */
+  direction?: StockDirection;
   /**
    * Business reference document:
    * - INBOUND   -> purchase order number

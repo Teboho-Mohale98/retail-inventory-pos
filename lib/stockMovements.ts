@@ -3,11 +3,17 @@
 //
 // The audit-lockbox of the application. EVERY stock change (POS checkout,
 // receiving bay inbound, shrink/loss adjustment) funnels through
-// `recordMovement()`, which updates `products/{sku}.totalStock` inside a
-// Firestore transaction and appends an immutable `stock_movements/{id}` row.
+// `recordMovement()` / `applyMovementsInTransaction()`, which update
+// `products/{sku}.totalStock` inside a Firestore transaction and append an
+// immutable `stock_movements/{id}` row.
 //
 // The movement collection is the source of truth for the analytics dashboard
 // (activity stream, top movers, demand forecasting).
+//
+// Firestore rule of thumb: a transaction must perform ALL reads before ANY
+// write. The helpers below are therefore two-phase — they read every product
+// first, validate, and only then write — so they can be composed with other
+// reads (e.g. a purchase order) as long as callers do their reads first.
 // ---------------------------------------------------------------------------
 
 import {
@@ -20,19 +26,25 @@ import {
   orderBy,
   limit,
   getDocs,
-  addDoc,
   type DocumentReference,
+  type DocumentSnapshot,
   type QueryDocumentSnapshot,
   type Transaction,
 } from "firebase/firestore";
 import { getDb } from "./firebase";
 import { clampQuantity } from "./utils";
-import type { DailyDemand, Product, StockMovement, StockMovementType } from "./types";
+import type { DailyDemand, Product, StockDirection, StockMovement, StockMovementType } from "./types";
 
 export interface RecordMovementInput {
   type: StockMovementType;
   sku: string;
+  /** Always a positive quantity — the sign comes from `type` / `direction`. */
   quantity: number;
+  /**
+   * ADJUSTMENT only: "in" adds stock, "out" removes it. Defaults to "in".
+   * Ignored for INBOUND (always in) and OUTBOUND (always out).
+   */
+  direction?: StockDirection;
   /** PO number (INBOUND), receipt/picking id (OUTBOUND) or count-session id (ADJUSTMENT). */
   referenceId?: string;
   userId?: string;
@@ -60,13 +72,25 @@ export class UnknownProductError extends Error {
   }
 }
 
+/** Resolves whether a movement adds (+1) or removes (-1) stock. */
+export function movementSign(m: Pick<RecordMovementInput, "type" | "direction">): 1 | -1 {
+  if (m.type === "OUTBOUND") return -1;
+  if (m.type === "ADJUSTMENT" && m.direction === "out") return -1;
+  return 1;
+}
+
+/** Signed quantity of a recorded movement (negative = stock left the shelf). */
+export function signedQuantity(m: Pick<StockMovement, "type" | "direction" | "quantity">): number {
+  return movementSign(m) * m.quantity;
+}
+
 function movementFromData(id: string, data: Record<string, unknown>): StockMovement {
   const rawTimestamp = data.timestamp as { toDate?: () => Date } | null;
   const timestamp = rawTimestamp?.toDate?.();
   return {
     ...(data as unknown as StockMovement),
     id,
-    timestamp: timestamp ? timestamp.toISOString() : (data.timestamp as string) ?? "",
+    timestamp: timestamp ? timestamp.toISOString() : (data.timestamp as string) ?? new Date().toISOString(),
   } as StockMovement;
 }
 
@@ -76,71 +100,126 @@ export function movementFromSnapshot(snap: QueryDocumentSnapshot): StockMovement
 }
 
 // ---------------------------------------------------------------------------
-// recordMovement — THE single write path for stock
+// Transaction-scoped writers
 // ---------------------------------------------------------------------------
 
+export interface PlannedMovement {
+  movementRef: DocumentReference;
+  input: RecordMovementInput;
+}
+
 /**
- * Transaction-scoped stock writer. Applies a movement's effect to the product
- * document and appends the audit row WITHOUT running its own transaction.
- * Exposed so composite flows (e.g. PO receiving) can include movements inside
- * an already-open transaction.
+ * Applies several movements inside an already-open transaction.
+ *
+ * Phase 1 reads every distinct product once; phase 2 validates the combined
+ * effect (two basket lines for the same SKU are summed) and writes the
+ * product totals + one audit row per movement. Callers must finish their own
+ * reads BEFORE calling this, and may only write afterwards.
  *
  * @throws InsufficientStockError | UnknownProductError
  */
+export async function applyMovementsInTransaction(tx: Transaction, planned: PlannedMovement[]): Promise<void> {
+  const db = getDb();
+
+  // Validate quantities up front — no reads wasted on bad input.
+  for (const { input } of planned) {
+    if (clampQuantity(input.quantity) <= 0) throw new Error("Movement quantity must be a positive whole number.");
+  }
+
+  // ---- Phase 1: reads -----------------------------------------------------
+  const skus = [...new Set(planned.map((p) => p.input.sku))];
+  const snaps = new Map<string, DocumentSnapshot>();
+  for (const sku of skus) {
+    snaps.set(sku, await tx.get(doc(db, "products", sku)));
+  }
+
+  // ---- Validate + compute -------------------------------------------------
+  const state = new Map<string, { total: number; byLocation: Record<string, number>; lastType: StockMovementType }>();
+  for (const sku of skus) {
+    const snap = snaps.get(sku)!;
+    if (!snap.exists()) throw new UnknownProductError(sku);
+    const product = snap.data() as Product;
+    state.set(sku, {
+      total: Number(product.totalStock ?? 0),
+      byLocation: { ...(product.stockByLocation ?? {}) },
+      lastType: product.lastMovementType ?? "ADJUSTMENT",
+    });
+  }
+
+  for (const { input } of planned) {
+    const qty = clampQuantity(input.quantity);
+    const delta = movementSign(input) * qty;
+    const s = state.get(input.sku)!;
+    if (s.total + delta < 0) throw new InsufficientStockError(input.sku, qty, s.total);
+    s.total += delta;
+    s.lastType = input.type;
+    if (input.locationId) {
+      const next = (s.byLocation[input.locationId] ?? 0) + delta;
+      s.byLocation[input.locationId] = next > 0 ? next : 0;
+    }
+  }
+
+  // ---- Phase 2: writes ----------------------------------------------------
+  for (const [sku, s] of state) {
+    tx.update(doc(db, "products", sku), {
+      totalStock: s.total,
+      stockByLocation: s.byLocation,
+      lastUpdated: serverTimestamp(),
+      lastMovementType: s.lastType,
+    });
+  }
+
+  for (const { movementRef, input } of planned) {
+    tx.set(movementRef, {
+      timestamp: serverTimestamp(),
+      type: input.type,
+      direction: movementSign(input) === 1 ? "in" : "out",
+      sku: input.sku,
+      quantity: clampQuantity(input.quantity),
+      referenceId: input.referenceId ?? "",
+      userId: input.userId ?? "",
+      locationId: input.locationId ?? "",
+      reason: input.reason ?? "",
+      ean: input.ean ?? "",
+    });
+  }
+}
+
+/** Single-movement convenience wrapper around `applyMovementsInTransaction`. */
 export async function applyMovementInTransaction(
   tx: Transaction,
   movementRef: DocumentReference,
   input: RecordMovementInput
 ): Promise<void> {
-  const qty = clampQuantity(input.quantity);
-  if (qty <= 0) throw new Error("Movement quantity must be a positive integer.");
+  await applyMovementsInTransaction(tx, [{ movementRef, input }]);
+}
 
-  const productRef = doc(getDb(), "products", input.sku);
-  const productSnap = await tx.get(productRef);
-  if (!productSnap.exists()) {
-    throw new UnknownProductError(input.sku);
-  }
-  const product = productSnap.data() as Product;
+/** Reserves a new auto-id document reference in `stock_movements`. */
+export function newMovementRef(): DocumentReference {
+  return doc(collection(getDb(), "stock_movements"));
+}
 
-  // OUTBOUND consumes stock; INBOUND / ADJUSTMENT adds stock.
-  const delta = input.type === "OUTBOUND" ? -qty : qty;
-  const newTotal = (product.totalStock ?? 0) + delta;
-
-  if (newTotal < 0) {
-    throw new InsufficientStockError(input.sku, qty, product.totalStock ?? 0);
-  }
-
-  const stockByLocation = { ...(product.stockByLocation ?? {}) };
-  if (input.locationId) {
-    const current = stockByLocation[input.locationId] ?? 0;
-    const next = current + delta;
-    stockByLocation[input.locationId] = next > 0 ? next : 0;
-  }
-
-  tx.update(productRef, {
-    totalStock: newTotal,
-    stockByLocation,
-    lastUpdated: serverTimestamp(),
-    lastMovementType: input.type,
-  });
-
-  tx.set(movementRef, {
-    timestamp: serverTimestamp(),
+/** Builds the client-side echo of a committed movement. */
+function committedMovement(id: string, input: RecordMovementInput): StockMovement {
+  return {
+    id,
+    timestamp: new Date().toISOString(),
     type: input.type,
+    direction: movementSign(input) === 1 ? "in" : "out",
     sku: input.sku,
-    quantity: qty,
-    referenceId: input.referenceId ?? "",
-    userId: input.userId ?? "",
-    locationId: input.locationId ?? "",
-    reason: input.reason ?? "",
-    ean: input.ean ?? "",
-  });
+    quantity: clampQuantity(input.quantity),
+    referenceId: input.referenceId,
+    userId: input.userId,
+    locationId: input.locationId,
+    reason: input.reason,
+    ean: input.ean,
+  };
 }
 
 /**
  * Atomically applies a stock movement:
  * 1. Reads the product (fails fast for unknown SKUs / missing barcodes).
- * 2. Rejects movements that would make stock negative (offline-safe guard).
+ * 2. Rejects movements that would make stock negative.
  * 3. Writes the new total + per-location counts.
  * 4. Appends the immutable movement document for the audit trail.
  *
@@ -150,32 +229,20 @@ export async function applyMovementInTransaction(
  * @throws InsufficientStockError | UnknownProductError
  */
 export async function recordMovement(input: RecordMovementInput): Promise<StockMovement> {
-  const db = getDb();
-  const movementRef = doc(collection(db, "stock_movements"));
-
-  let committed: StockMovement | null = null;
-
-  await runTransaction(db, async (tx) => {
+  const movementRef = newMovementRef();
+  await runTransaction(getDb(), async (tx) => {
     await applyMovementInTransaction(tx, movementRef, input);
-    committed = {
-      id: movementRef.id,
-      timestamp: new Date().toISOString(),
-      type: input.type,
-      sku: input.sku,
-      quantity: clampQuantity(input.quantity),
-      referenceId: input.referenceId,
-      userId: input.userId,
-      locationId: input.locationId,
-      reason: input.reason,
-      ean: input.ean,
-    };
   });
-
-  return committed!;
+  return committedMovement(movementRef.id, input);
 }
 
-/** Plain adjustment for shrinkage/loss/damage. Positive quantity adds stock. */
-export async function recordAdjustment(input: Omit<RecordMovementInput, "type"> & { reason: string }): Promise<StockMovement> {
+/**
+ * Stock correction for shrinkage/loss/damage (direction "out") or found
+ * stock / count-up (direction "in"). `quantity` is always positive.
+ */
+export async function recordAdjustment(
+  input: Omit<RecordMovementInput, "type"> & { reason: string; direction: StockDirection }
+): Promise<StockMovement> {
   return recordMovement({ ...input, type: "ADJUSTMENT" });
 }
 
@@ -188,6 +255,19 @@ export async function fetchRecentMovements(n = 50): Promise<StockMovement[]> {
   const db = getDb();
   const snap = await getDocs(
     query(collection(db, "stock_movements"), orderBy("timestamp", "desc"), limit(n))
+  );
+  return snap.docs.map(movementFromSnapshot);
+}
+
+/**
+ * Full movement history for one product, newest first. Requires the
+ * `stock_movements (sku ASC, timestamp DESC)` composite index declared in
+ * firestore.indexes.json.
+ */
+export async function fetchSkuMovements(sku: string, max = 200): Promise<StockMovement[]> {
+  const db = getDb();
+  const snap = await getDocs(
+    query(collection(db, "stock_movements"), where("sku", "==", sku), orderBy("timestamp", "desc"), limit(max))
   );
   return snap.docs.map(movementFromSnapshot);
 }
@@ -219,13 +299,15 @@ export function collectDailyDemand(movements: StockMovement[]): DailyDemand[] {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** Convenience wrapper producing a movement doc id for tests/analytics. */
-export async function createMovementPlaceholder(prefix: string, tick: number): Promise<string> {
-  const db = getDb();
-  const ref = await addDoc(collection(db, "stock_movements"), {
-    prefix,
-    tick,
-    timestamp: serverTimestamp(),
-  });
-  return ref.id;
+/** Per-SKU daily-demand histograms (sku -> date -> units sold). */
+export function collectDailyDemandBySku(movements: StockMovement[]): Map<string, Record<string, number>> {
+  const out = new Map<string, Record<string, number>>();
+  for (const m of movements) {
+    if (m.type !== "OUTBOUND") continue;
+    const day = new Intl.DateTimeFormat("en-CA").format(new Date(m.timestamp));
+    const hist = out.get(m.sku) ?? {};
+    hist[day] = (hist[day] ?? 0) + m.quantity;
+    out.set(m.sku, hist);
+  }
+  return out;
 }

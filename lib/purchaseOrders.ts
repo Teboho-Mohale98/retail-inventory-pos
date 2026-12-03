@@ -200,14 +200,9 @@ export async function receivePurchaseOrderLine(
     );
     const status = computePOStatus(items);
 
-    tx.update(poRef, {
-      items,
-      status,
-      updatedAt: serverTimestamp(),
-      invoiceNumber: input.invoiceNumber ?? po.invoiceNumber ?? "",
-    });
-
     // Stock ledger + audit trail, in the SAME transaction as the PO update.
+    // This must run BEFORE the PO write: it reads the product document, and
+    // Firestore transactions reject any read issued after a write.
     await applyMovementInTransaction(tx, movementRef, {
       type: "INBOUND",
       sku: item.sku,
@@ -217,6 +212,13 @@ export async function receivePurchaseOrderLine(
       locationId: input.locationId,
       ean: input.scannerEan,
       reason: `Received against ${input.poNumber}`,
+    });
+
+    tx.update(poRef, {
+      items,
+      status,
+      updatedAt: serverTimestamp(),
+      invoiceNumber: input.invoiceNumber ?? po.invoiceNumber ?? "",
     });
   });
 

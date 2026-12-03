@@ -5,11 +5,17 @@ rules_version = '2';
 //
 // Deployment: `firebase deploy --only firestore:rules`
 //
-// NOTE: Role-based gating below relies on the `users/{uid}` profile document
-// created at registration. Lock this down further for production:
-//   - restrict product writes to admin
-//   - restrict stock_movements writes to receiving_bay / store_picker contexts
-//   - never allow client `delete` unless the UI genuinely needs it
+// Role-based gating relies on the `users/{uid}` profile document created at
+// registration:
+//   - only admins create, edit or delete products (master data)
+//   - POS / receiving staff may change ONLY the stock fields of a product,
+//     which is what the stock-movement transactions write
+//   - users cannot change their own role after sign-up
+//   - the stock movement audit trail is append-only
+//
+// NOTE: the demo sign-up screen still lets a new user choose any role,
+// including admin. For production, remove that choice and assign roles from
+// an admin screen or a Cloud Function.
 // ---------------------------------------------------------------------------
 
 service cloud.firestore {
@@ -28,31 +34,40 @@ service cloud.firestore {
     function isReceiving(){ return signedIn() && role() in ['admin', 'receiving_bay']; }
     function isPicker()  { return signedIn() && role() in ['admin', 'store_picker']; }
 
+    // Only the fields the stock-movement transaction writes may change.
+    function isStockOnlyUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['totalStock', 'stockByLocation', 'lastUpdated', 'lastMovementType'])
+        && request.resource.data.totalStock is int
+        && request.resource.data.totalStock >= 0;
+    }
+
     // ------------------------------ users --------------------------------
     match /users/{uid} {
-      // Users can read/write their own profile; admins manage everyone.
+      // Users create their own profile and may edit it, but never their role;
+      // admins manage everyone.
       allow read: if signedIn();
-      allow write: if request.auth.uid == uid || isAdmin();
+      allow create: if request.auth.uid == uid || isAdmin();
+      allow update: if isAdmin()
+        || (request.auth.uid == uid && request.resource.data.role == resource.data.role);
+      allow delete: if isAdmin();
     }
 
     // ---------------------------- products -------------------------------
     match /products/{sku} {
       allow read: if signedIn();
-      // HARDENING: in production restrict writes to isAdmin() and route all
-      // stock changes through the transactional server path.
-      allow create, update, delete: if signedIn();
-      allow list: if signedIn();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || ((isPicker() || isReceiving()) && isStockOnlyUpdate());
     }
 
     // ------------------------- stock movements ---------------------------
     match /stock_movements/{id} {
       // The audit trail is immutable once written — block updates/deletes.
-      allow read, create: if signedIn();
+      allow read: if signedIn();
+      allow create: if (isPicker() || isReceiving())
+        && request.resource.data.quantity is int
+        && request.resource.data.quantity > 0;
       allow update, delete: if false;
-    }
-
-    match /stock_movements {
-      allow list: if signedIn();
     }
 
     // -------------------------- purchase orders --------------------------
@@ -70,11 +85,14 @@ service cloud.firestore {
     }
 
     // ---------------------------- counters -------------------------------
-    // Only the server transaction increments counters; block direct client
-    // tampering (numbers must stay monotonic).
+    // PO numbers come from a client transaction (createPurchaseOrder). Allow
+    // it only to step the counter forward by exactly one, so numbers stay
+    // monotonic and can't be reset or skipped.
     match /counters/{name} {
       allow read: if signedIn();
-      allow write: if false;
+      allow create: if (isAdmin() || isReceiving()) && request.resource.data.count == 1;
+      allow update: if (isAdmin() || isReceiving()) && request.resource.data.count == resource.data.count + 1;
+      allow delete: if false;
     }
   }
 }

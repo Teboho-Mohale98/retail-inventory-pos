@@ -18,7 +18,17 @@ import {
   recordMovement,
   type RecordMovementInput,
 } from "@/lib/stockMovements";
-import type { DailyDemand, StockMovement } from "@/lib/types";
+import type { DailyDemand, StockDirection, StockMovement } from "@/lib/types";
+
+/** Stock correction: positive `quantity`, sign given by `direction`. */
+export interface AdjustInput {
+  sku: string;
+  quantity: number;
+  direction: StockDirection;
+  reason: string;
+  userId?: string;
+  locationId?: string;
+}
 
 export interface UseStockMovements {
   movements: StockMovement[];
@@ -28,7 +38,7 @@ export interface UseStockMovements {
   /** Generic movement writer (INBOUND/OUTBOUND/ADJUSTMENT). */
   record: (input: RecordMovementInput) => Promise<StockMovement>;
   /** Convenience for shrink/loss/damage corrections. */
-  adjust: (input: { sku: string; quantity: number; reason: string; userId?: string; locationId?: string }) => Promise<StockMovement>;
+  adjust: (input: AdjustInput) => Promise<StockMovement>;
   busy: boolean;
 }
 
@@ -79,13 +89,14 @@ export function useStockMovements(maxMovements = 200): UseStockMovements {
   }, []);
 
   const adjust = useCallback(
-    async (input: { sku: string; quantity: number; reason: string; userId?: string; locationId?: string }) => {
+    async (input: AdjustInput) => {
       setBusy(true);
       setError(null);
       try {
         return await recordAdjustment({
           sku: input.sku,
           quantity: input.quantity,
+          direction: input.direction,
           reason: input.reason,
           userId: input.userId,
           locationId: input.locationId,

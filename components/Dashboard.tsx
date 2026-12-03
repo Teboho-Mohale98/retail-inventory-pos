@@ -29,6 +29,7 @@ import { isLowStock, isOutOfStock, stockStatusOf } from "@/lib/products";
 import { MOVEMENT_TYPE_LABELS } from "@/lib/constants";
 import { formatMoney, formatDateTime, shortLabel } from "@/lib/utils";
 import type { Product, StockMovement } from "@/lib/types";
+import { signedQuantity } from "@/lib/stockMovements";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -304,7 +305,7 @@ function ActivityStream({ movements, products }: { movements: StockMovement[]; p
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm">
                 <span className="font-medium">{product?.name ?? m.sku}</span>
-                <span className="text-muted-foreground"> · {m.quantity} units</span>
+                <span className="text-muted-foreground"> · {signedQuantity(m) > 0 ? "+" : ""}{signedQuantity(m)} units{m.reason && m.type === "ADJUSTMENT" ? ` (${m.reason})` : ""}</span>
               </p>
               <p className="text-xs text-muted-foreground">
                 {m.referenceId && `ref ${m.referenceId} · `}

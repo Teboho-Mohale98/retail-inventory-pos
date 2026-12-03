@@ -13,7 +13,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { createPurchaseOrder } from "@/lib/purchaseOrders";
 import { useInventory } from "@/hooks/useInventory";
 import type { Product } from "@/lib/types";
-import { formatMoney } from "@/lib/utils";
+import { centsToInput, formatMoney, inputToCents } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,19 +35,24 @@ import {
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
-interface DraftLine {
+export interface DraftLine {
   sku: string;
   quantity: number;
+  /** Unit cost in cents. */
   unitPrice: number;
+  /** Raw text while the user is typing the Rand amount. */
+  unitPriceInput?: string;
 }
 
 export interface CreatePurchaseOrderDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated?: (poNumber: string) => void;
+  /** Pre-filled lines, e.g. from the reorder suggestions. */
+  initialLines?: DraftLine[];
 }
 
-export function CreatePurchaseOrderDialog({ open, onOpenChange, onCreated }: CreatePurchaseOrderDialogProps) {
+export function CreatePurchaseOrderDialog({ open, onOpenChange, onCreated, initialLines }: CreatePurchaseOrderDialogProps) {
   const { productList } = useInventory(2000);
   const [vendor, setVendor] = useState("");
   const [expectedDelivery, setExpectedDelivery] = useState("");
@@ -61,11 +66,13 @@ export function CreatePurchaseOrderDialog({ open, onOpenChange, onCreated }: Cre
     if (open) {
       setVendor("");
       setPickSku("");
-      setLines([]);
+      setLines(initialLines ?? []);
       setError(null);
       setNote("");
       setExpectedDelivery("");
     }
+    // Only re-seed when the dialog opens, not on every parent re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const productsBySku = useMemo(() => {
@@ -183,7 +190,7 @@ export function CreatePurchaseOrderDialog({ open, onOpenChange, onCreated }: Cre
                   <tr className="border-b text-left text-xs text-muted-foreground">
                     <th className="p-2">SKU</th>
                     <th className="p-2">Qty</th>
-                    <th className="p-2">Unit price</th>
+                    <th className="p-2">Unit cost (R)</th>
                     <th className="p-2 text-right">Line total</th>
                     <th className="p-2" />
                   </tr>
@@ -211,14 +218,20 @@ export function CreatePurchaseOrderDialog({ open, onOpenChange, onCreated }: Cre
                         </td>
                         <td className="p-2">
                           <Input
-                            type="number"
-                            min={0}
-                            value={line.unitPrice}
-                            onChange={(e) =>
+                            inputMode="decimal"
+                            aria-label={`Unit cost in Rands for ${line.sku}`}
+                            value={line.unitPriceInput ?? centsToInput(line.unitPrice)}
+                            onChange={(e) => {
+                              const text = e.target.value;
+                              const cents = inputToCents(text);
                               setLines((prev) =>
-                                prev.map((l) => (l.sku === line.sku ? { ...l, unitPrice: Math.max(0, Number(e.target.value) || 0) } : l))
-                              )
-                            }
+                                prev.map((l) =>
+                                  l.sku === line.sku
+                                    ? { ...l, unitPriceInput: text, unitPrice: Number.isFinite(cents) && cents >= 0 ? cents : l.unitPrice }
+                                    : l
+                                )
+                              );
+                            }}
                             className="h-8 w-24"
                           />
                         </td>

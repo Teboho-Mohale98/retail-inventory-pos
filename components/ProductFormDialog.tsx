@@ -13,6 +13,7 @@ import { z } from "zod";
 import { createProduct, updateProduct, type ProductInput } from "@/lib/products";
 import { PRODUCT_CATEGORIES } from "@/lib/constants";
 import type { Product } from "@/lib/types";
+import { centsToInput, formatMoney, inputToCents } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,7 +35,15 @@ import {
 } from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
-/** Per-field rules. All prices in minor units (cents). */
+/** Rand amount typed by the user ("49.99", "49,99", "R49.99") -> cents. */
+const randAmount = (label: string) =>
+  z
+    .union([z.string(), z.number()])
+    .transform((v) => inputToCents(v))
+    .refine((c) => Number.isFinite(c), `${label} must be an amount like 49.99.`)
+    .refine((c) => c >= 0, `${label} cannot be negative.`);
+
+/** Per-field rules. Prices are typed in Rands and stored as cents. */
 const productSchema = z.object({
   name: z.string().trim().min(2, "Product name must be at least 2 characters."),
   sku: z.string().trim().toUpperCase().optional(),
@@ -43,13 +52,13 @@ const productSchema = z.object({
   brand: z.string().trim().optional(),
   unit: z.string().trim().min(1, "Unit is required (e.g. each, box of 12)."),
   defaultShelf: z.string().trim().optional(),
-  priceCents: z.coerce.number().int().nonnegative("Price cannot be negative.").positive("Price must be greater than zero."),
-  costPriceCents: z.coerce.number().int().nonnegative("Cost cannot be negative."),
+  priceCents: randAmount("Price").refine((c) => c > 0, "Price must be greater than zero."),
+  costPriceCents: randAmount("Cost"),
   minStockThreshold: z.coerce.number().int().nonnegative(),
   openingStock: z.coerce.number().int().nonnegative().default(0),
 });
 
-export type ProductFormValues = z.infer<typeof productSchema>;
+export type ProductFormValues = z.input<typeof productSchema>;
 
 export interface ProductFormDialogProps {
   open: boolean;
@@ -79,16 +88,16 @@ export function ProductFormDialog({ open, onOpenChange, editing, onSaved }: Prod
         brand: editing.brand ?? "",
         unit: editing.unit,
         defaultShelf: editing.defaultShelf ?? "",
-        priceCents: editing.price,
-        costPriceCents: editing.costPrice,
+        priceCents: centsToInput(editing.price),
+        costPriceCents: centsToInput(editing.costPrice),
         minStockThreshold: editing.minStockThreshold,
       });
     } else {
       setValues({
         category: PRODUCT_CATEGORIES[0],
         unit: "each",
-        priceCents: 0,
-        costPriceCents: 0,
+        priceCents: "",
+        costPriceCents: "",
         minStockThreshold: 5,
         openingStock: 0,
       });
@@ -208,21 +217,21 @@ export function ProductFormDialog({ open, onOpenChange, editing, onSaved }: Prod
             <Input value={values.defaultShelf ?? ""} onChange={(e) => set("defaultShelf", e.target.value)} />
           </Field>
 
-          <Field label="Retail price (cents)" error={errors.priceCents}>
+          <Field label="Selling price (R)" error={errors.priceCents} hint={marginHint(values)}>
             <Input
-              type="number"
-              min={0}
-              value={values.priceCents ?? 0}
-              onChange={(e) => set("priceCents", Number(e.target.value))}
+              inputMode="decimal"
+              value={String(values.priceCents ?? "")}
+              onChange={(e) => set("priceCents", e.target.value)}
+              placeholder="49.99"
             />
           </Field>
 
-          <Field label="Cost price (cents)" error={errors.costPriceCents}>
+          <Field label="Cost price (R)" error={errors.costPriceCents} hint="What you pay the supplier">
             <Input
-              type="number"
-              min={0}
-              value={values.costPriceCents ?? 0}
-              onChange={(e) => set("costPriceCents", Number(e.target.value))}
+              inputMode="decimal"
+              value={String(values.costPriceCents ?? "")}
+              onChange={(e) => set("costPriceCents", e.target.value)}
+              placeholder="30.00"
             />
           </Field>
 
@@ -281,4 +290,13 @@ function Field({
       {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
     </div>
   );
+}
+
+/** "Margin 40% (R 20,00 per unit)" under the price field, when both are valid. */
+function marginHint(values: Partial<ProductFormValues>): string {
+  const price = inputToCents(values.priceCents ?? "");
+  const cost = inputToCents(values.costPriceCents ?? "");
+  if (!Number.isFinite(price) || !Number.isFinite(cost) || price <= 0) return "Price customers pay";
+  const margin = Math.round(((price - cost) / price) * 100);
+  return `Margin ${margin}% (${formatMoney(price - cost)} per unit)`;
 }

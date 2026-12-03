@@ -12,7 +12,8 @@ import React, { useState } from "react";
 import { FileText, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { usePurchaseOrders } from "@/hooks/usePurchaseOrders";
-import { CreatePurchaseOrderDialog } from "@/components/CreatePurchaseOrderDialog";
+import { CreatePurchaseOrderDialog, type DraftLine } from "@/components/CreatePurchaseOrderDialog";
+import { ReorderSuggestions } from "@/components/ReorderSuggestions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,6 +24,7 @@ export default function PurchaseOrdersPage() {
   const { profile } = useAuth();
   const { orders, loading, getMatchReport } = usePurchaseOrders(100);
   const [createOpen, setCreateOpen] = useState(false);
+  const [draftLines, setDraftLines] = useState<DraftLine[] | undefined>(undefined);
 
   const isAdmin = profile?.role === "admin";
 
@@ -34,11 +36,21 @@ export default function PurchaseOrdersPage() {
           <p className="text-sm text-muted-foreground">Order → receive → invoice. Live from Firestore.</p>
         </div>
         {isAdmin && (
-          <Button onClick={() => setCreateOpen(true)}>
+          <Button onClick={() => { setDraftLines(undefined); setCreateOpen(true); }}>
             <Plus className="h-4 w-4" /> New PO
           </Button>
         )}
       </div>
+
+      {isAdmin && !loading && (
+        <ReorderSuggestions
+          orders={orders}
+          onCreatePO={(lines) => {
+            setDraftLines(lines);
+            setCreateOpen(true);
+          }}
+        />
+      )}
 
       {loading ? (
         <p className="py-16 text-center text-sm text-muted-foreground">Loading purchase orders…</p>
@@ -58,7 +70,7 @@ export default function PurchaseOrdersPage() {
         </div>
       )}
 
-      <CreatePurchaseOrderDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <CreatePurchaseOrderDialog open={createOpen} onOpenChange={setCreateOpen} initialLines={draftLines} />
     </div>
   );
 }
