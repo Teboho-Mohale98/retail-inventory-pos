@@ -124,6 +124,13 @@ export interface PurchaseOrder {
   items: PurchaseOrderItem[];
   /** Supplier invoice reference used for 3-way matching. */
   invoiceNumber?: string;
+  /** Supplier invoice total in cents, compared with the value of goods received. */
+  invoiceTotal?: number;
+  /** Set when the invoice is posted and the PO is closed (ISO). */
+  closedAt?: string;
+  closedBy?: string;
+  /** Closed before every unit arrived (supplier short-shipped). */
+  closedShort?: boolean;
   /** Expected delivery date (ISO). */
   expectedDelivery?: string;
   /** Note visible to the receiving bay team. */
