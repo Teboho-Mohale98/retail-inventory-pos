@@ -147,16 +147,16 @@ export function CreatePurchaseOrderDialog({ open, onOpenChange, onCreated, initi
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="sm:col-span-1">
-              <Label className="mb-1.5 block">Vendor *</Label>
-              <Input value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Acme Supply Co." />
+              <Label htmlFor="po-vendor" className="mb-1.5 block">Vendor *</Label>
+              <Input id="po-vendor" value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Acme Supply Co." />
             </div>
             <div className="sm:col-span-1">
-              <Label className="mb-1.5 block">Expected delivery</Label>
-              <Input type="date" value={expectedDelivery} onChange={(e) => setExpectedDelivery(e.target.value)} />
+              <Label htmlFor="po-delivery" className="mb-1.5 block">Expected delivery</Label>
+              <Input id="po-delivery" type="date" value={expectedDelivery} onChange={(e) => setExpectedDelivery(e.target.value)} />
             </div>
             <div className="sm:col-span-1">
-              <Label className="mb-1.5 block">Note</Label>
-              <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+              <Label htmlFor="po-note" className="mb-1.5 block">Note</Label>
+              <Input id="po-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
             </div>
           </div>
 

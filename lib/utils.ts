@@ -84,26 +84,42 @@ export function downloadCsv(filename: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
-/** Formats an ISO date string into a compact, shipment-friendly date. */
-export function formatDate(iso: string | number | Date): string {
+/** Parses a date-ish value; null when missing or invalid. */
+function toDate(value: string | number | Date | null | undefined): Date | null {
+  if (value === null || value === undefined || value === "") return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Formats an ISO date string into a compact, shipment-friendly date.
+ * Returns "—" for a missing/invalid date instead of throwing (a Firestore
+ * serverTimestamp is briefly null right after a write).
+ */
+export function formatDate(iso: string | number | Date | null | undefined): string {
+  const d = toDate(iso);
+  if (!d) return "—";
   return new Intl.DateTimeFormat("en-US", {
     year: "numeric",
     month: "short",
     day: "2-digit",
-  }).format(new Date(iso));
+  }).format(d);
 }
 
-/** Formats an ISO date string into a time-of-day string. */
-export function formatTime(iso: string | number | Date): string {
+/** Formats an ISO date string into a time-of-day string ("—" if invalid). */
+export function formatTime(iso: string | number | Date | null | undefined): string {
+  const d = toDate(iso);
+  if (!d) return "—";
   return new Intl.DateTimeFormat("en-US", {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  }).format(new Date(iso));
+  }).format(d);
 }
 
 /** Formats an ISO timestamp into `Sep 21, 14:32:05` style. */
-export function formatDateTime(iso: string | number | Date): string {
+export function formatDateTime(iso: string | number | Date | null | undefined): string {
+  if (!toDate(iso)) return "—";
   return `${formatDate(iso)}, ${formatTime(iso)}`;
 }
 

@@ -11,8 +11,8 @@
 // ---------------------------------------------------------------------------
 
 import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
+import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
 
 // Firebase Emulator endpoints (optional, for local offline development).
 const EMULATOR_AUTH_HOST = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;
@@ -94,6 +94,13 @@ export function getDb(): Firestore {
   if (!db) {
     app = createApp();
     db = getFirestore(app);
+    // Dev-only: must connect before the first read/write, so do it here.
+    if (typeof window !== "undefined" && EMULATOR_FIRESTORE_HOST) {
+      const [host, port] = EMULATOR_FIRESTORE_HOST.includes(":")
+        ? EMULATOR_FIRESTORE_HOST.split(":")
+        : ["127.0.0.1", EMULATOR_FIRESTORE_HOST];
+      connectFirestoreEmulator(db, host, Number(port));
+    }
   }
   return db!;
 }
@@ -107,10 +114,8 @@ export function getAuthService(): Auth {
     auth = getAuth(app);
 
     if (typeof window !== "undefined" && EMULATOR_AUTH_HOST) {
-      // Dev-only: connect to the local Auth emulator.
-      void import("firebase/auth").then(({ connectAuthEmulator }) => {
-        connectAuthEmulator(auth as Auth, `http://${EMULATOR_AUTH_HOST}`);
-      });
+      // Dev-only: connect synchronously, before any sign-in call can run.
+      connectAuthEmulator(auth, `http://${EMULATOR_AUTH_HOST}`, { disableWarnings: true });
     }
   }
   return auth!;
@@ -130,17 +135,7 @@ export async function getProvisioningAuth(): Promise<Auth> {
     const existing = getApps().find((a) => a.name === "provisioning");
     const secondary = existing ?? initializeApp(firebaseConfig, "provisioning");
     provisioningAuth = initializeAuth(secondary, { persistence: inMemoryPersistence });
+    if (EMULATOR_AUTH_HOST) connectAuthEmulator(provisioningAuth, `http://${EMULATOR_AUTH_HOST}`, { disableWarnings: true });
   }
   return provisioningAuth;
 }
-
-// ---------------------------------------------------------------------------
-// Emulator wiring for Firestore (dev-only)
-// ---------------------------------------------------------------------------
-if (typeof window !== "undefined" && EMULATOR_FIRESTORE_HOST) {
-  void import("firebase/firestore").then(({ connectFirestoreEmulator }) => {
-    connectFirestoreEmulator(getDb(), "127.0.0.1", Number(EMULATOR_FIRESTORE_HOST));
-  });
-}
-
-export { db };

@@ -66,7 +66,7 @@ export function productFromData(id: string, data: DocumentData): Product {
 
 /** Snapshot -> Product adapter used by listeners and reads. */
 export function productFromSnapshot(snap: QueryDocumentSnapshot): Product {
-  return productFromData(snap.id, snap.data());
+  return productFromData(snap.id, snap.data({ serverTimestamps: "estimate" }));
 }
 
 /**

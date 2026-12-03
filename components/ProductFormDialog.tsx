@@ -282,10 +282,16 @@ function Field({
   className?: string;
   children: React.ReactNode;
 }) {
+  // Link the label to its control so screen readers (and Tab users) know
+  // what each field is.
+  const id = React.useId();
+  const control = React.isValidElement(children)
+    ? React.cloneElement(children as React.ReactElement<{ id?: string }>, { id })
+    : children;
   return (
     <div className={className}>
-      <Label className="mb-1.5 block">{label}</Label>
-      {children}
+      <Label htmlFor={id} className="mb-1.5 block">{label}</Label>
+      {control}
       {hint && !error && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
       {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
     </div>
